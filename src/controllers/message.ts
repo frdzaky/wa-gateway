@@ -3,7 +3,45 @@ import { createKeyMiddleware } from "../middlewares/key.middleware";
 import { requestValidator } from "../middlewares/validation.middleware";
 import { z } from "zod";
 import { HTTPException } from "hono/http-exception";
-import { whatsapp } from "../whatsapp";
+import { whatsapp, whatsappStatuses } from "../whatsapp";
+
+/**
+ * Menunggu session siap (status "connected") dengan retry otomatis.
+ * Berguna saat session sedang dalam proses reconnect.
+ *
+ * @param sessionId  - ID session yang ditunggu
+ * @param maxRetries - Jumlah maksimal percobaan (default: 3)
+ * @param delayMs    - Jeda antar percobaan dalam ms (default: 2000)
+ */
+async function waitForSessionReady(
+  sessionId: string,
+  maxRetries = 3,
+  delayMs = 5000
+): Promise<void> {
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const status = whatsappStatuses.get(sessionId)?.status;
+
+    if (status === "connected") return; // Session siap, lanjut
+
+    if (status === "disconnected") {
+      throw new HTTPException(503, {
+        message: `Session "${sessionId}" is disconnected. Please re-scan the QR code.`,
+      });
+    }
+
+    // Status masih "connecting" — tunggu lalu coba lagi
+    console.warn(
+      `[${sessionId}] Session not ready (attempt ${attempt}/${maxRetries}), retrying in ${delayMs}ms...`
+    );
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+
+  // Habis semua retry, session masih belum connected
+  const finalStatus = whatsappStatuses.get(sessionId)?.status ?? "unknown";
+  throw new HTTPException(503, {
+    message: `Session "${sessionId}" is not ready after ${maxRetries} retries. Current status: ${finalStatus}`,
+  });
+}
 
 export const createMessageController = () => {
   const sendMessageSchema = z.object({
@@ -33,12 +71,20 @@ export const createMessageController = () => {
           });
         }
 
-        await whatsapp.sendTypingIndicator({
-          sessionId: payload.session,
-          to: payload.to,
-          duration: Math.min(5000, payload.text.length * 100),
-          isGroup: payload.is_group,
-        });
+        // Tunggu session benar-benar ready (retry jika sedang reconnecting)
+        await waitForSessionReady(payload.session);
+
+        // Typing indicator tidak boleh crash seluruh request
+        try {
+          await whatsapp.sendTypingIndicator({
+            sessionId: payload.session,
+            to: payload.to,
+            duration: Math.min(5000, payload.text.length * 100),
+            isGroup: payload.is_group,
+          });
+        } catch (e) {
+          console.warn(`[${payload.session}] Typing indicator failed, skipping:`, e);
+        }
 
         const response = await whatsapp.sendText({
           sessionId: payload.session,
@@ -108,12 +154,18 @@ export const createMessageController = () => {
           });
         }
 
-        await whatsapp.sendTypingIndicator({
-          sessionId: payload.session,
-          to: payload.to,
-          duration: Math.min(5000, payload.text.length * 100),
-          isGroup: payload.is_group,
-        });
+        await waitForSessionReady(payload.session);
+
+        try {
+          await whatsapp.sendTypingIndicator({
+            sessionId: payload.session,
+            to: payload.to,
+            duration: Math.min(5000, payload.text.length * 100),
+            isGroup: payload.is_group,
+          });
+        } catch (e) {
+          console.warn(`[${payload.session}] Typing indicator failed, skipping:`, e);
+        }
 
         const response = await whatsapp.sendImage({
           sessionId: payload.session,
@@ -154,12 +206,18 @@ export const createMessageController = () => {
           });
         }
 
-        await whatsapp.sendTypingIndicator({
-          sessionId: payload.session,
-          to: payload.to,
-          duration: Math.min(5000, payload.text.length * 100),
-          isGroup: payload.is_group,
-        });
+        await waitForSessionReady(payload.session);
+
+        try {
+          await whatsapp.sendTypingIndicator({
+            sessionId: payload.session,
+            to: payload.to,
+            duration: Math.min(5000, payload.text.length * 100),
+            isGroup: payload.is_group,
+          });
+        } catch (e) {
+          console.warn(`[${payload.session}] Typing indicator failed, skipping:`, e);
+        }
 
         const response = await whatsapp.sendDocument({
           sessionId: payload.session,
@@ -202,12 +260,18 @@ export const createMessageController = () => {
           });
         }
 
-        await whatsapp.sendTypingIndicator({
-          sessionId: payload.session,
-          to: payload.to,
-          duration: Math.min(5000, (payload.text || "").length * 100),
-          isGroup: payload.is_group,
-        });
+        await waitForSessionReady(payload.session);
+
+        try {
+          await whatsapp.sendTypingIndicator({
+            sessionId: payload.session,
+            to: payload.to,
+            duration: Math.min(5000, (payload.text || "").length * 100),
+            isGroup: payload.is_group,
+          });
+        } catch (e) {
+          console.warn(`[${payload.session}] Typing indicator failed, skipping:`, e);
+        }
 
         const response = await whatsapp.sendVideo({
           sessionId: payload.session,
